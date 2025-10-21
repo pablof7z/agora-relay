@@ -1,0 +1,63 @@
+{
+  "relay": {
+    "name": "Agora Relay",
+    "description": "A whitelisted relay based on trusted pubkey follows",
+    "pubkey": "09d48a1a5dbe13404a729634f1d6ba722d40513468dd713c8ea38ca9b7b6f2c7",
+    "contact": "admin@agora-relay.com",
+    "supported_nips": [1, 2, 4, 9, 11, 12, 15, 16, 20, 22, 33, 40, 42, 50, 77, 86],
+    "software": "https://github.com/agora-relay",
+    "version": "1.0.0",
+    "limitation": {
+      "max_message_length": 65536,
+      "max_subscriptions": 20,
+      "max_filters": 100,
+      "max_limit": 5000,
+      "max_subid_length": 100,
+      "max_event_tags": 100,
+      "max_content_length": 8196,
+      "min_pow_difficulty": 0,
+      "auth_required": false,
+      "payment_required": false,
+      "restricted_writes": true,
+      "created_at_lower_limit": 31536000,
+      "created_at_upper_limit": 3
+    },
+    "relay_countries": ["US"],
+    "language_tags": ["en", "en-419"],
+    "tags": ["whitelist", "curated", "social"],
+    "posting_policy": "https://agora-relay.com/policy"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 3334,
+    "read_timeout": "30s",
+    "write_timeout": "30s"
+  },
+  "policies": {
+    "trusted_pubkeys": [
+      "09d48a1a5dbe13404a729634f1d6ba722d40513468dd713c8ea38ca9b7b6f2c7",
+      "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+      "7fa56f5d6962ab1e3cd424e758c3002b8665f7b0d8dcee9fe9e288d7751ac194"
+    ],
+    "report_threshold": 10,
+    "max_follow_list_size": 5000,
+    "sync_interval": "1h",
+    "bootstrap_relays": [
+      "wss://relay.damus.io",
+      "wss://nos.lol",
+      "wss://relay.nostr.band"
+    ],
+    "languages": ["es"]
+  },
+  "storage": {
+    "backend": "sqlite",
+    "connection_string": "./data/agora-relay.db",
+    "max_connections": 10,
+    "connection_timeout": "30s"
+  },
+  "logging": {
+    "level": "info",
+    "format": "json",
+    "output": "stdout"
+  }
+}

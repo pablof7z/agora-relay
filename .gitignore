@@ -1,0 +1,19 @@
+# TENEX project files
+.tenex/
+
+# Database files
+*.db
+*.db-shm
+*.db-wal
+data/
+
+# Log files
+*.log
+
+# Test and local config files
+test*.json
+*-config.json
+!config.example.json
+
+# Binary
+agora-relay

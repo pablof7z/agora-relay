@@ -70,6 +70,9 @@ func createTestRelay(t *testing.T) *khatru.Relay {
 	// Setup event policies including kind 514 validation (no language filter for tests)
 	setupEventPolicies(relay, config, whitelistMgr, nil)
 
+	// Setup query filtering (shadow ban for Tier 0 users)
+	setupQueryFiltering(relay, whitelistMgr)
+
 	// Setup event handlers including kind 514 whitelisting (no NIP-05 for tests)
 	nip05Mgr := NewNIP05Manager(config)
 	setupEventHandlers(relay, whitelistMgr, nip05Mgr)
@@ -108,6 +111,9 @@ func createTestRelayWithWhitelistAccess(t *testing.T) (*khatru.Relay, *Whitelist
 
 	// Setup event policies including kind 514 validation (no language filter for tests)
 	setupEventPolicies(relay, config, whitelistMgr, nil)
+
+	// Setup query filtering (shadow ban for Tier 0 users)
+	setupQueryFiltering(relay, whitelistMgr)
 
 	// Setup event handlers including kind 514 whitelisting (no NIP-05 for tests)
 	nip05Mgr := NewNIP05Manager(config)

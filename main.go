@@ -62,6 +62,9 @@ func main() {
 	// Setup filter policies
 	setupFilterPolicies(relay, config, whitelistMgr)
 
+	// Setup query result filtering (shadow ban for Tier 0 users)
+	setupQueryFiltering(relay, whitelistMgr)
+
 	// Setup event handlers for dynamic whitelisting and reporting
 	setupEventHandlers(relay, whitelistMgr, nip05Mgr)
 
@@ -204,27 +207,11 @@ func setupEventPolicies(relay *khatru.Relay, config *Config, whitelistMgr *White
 		policies.PreventTimestampsInTheFuture(time.Minute*5),
 		policies.PreventTimestampsInThePast(time.Hour*24*365*5), // 5 years
 
-		// Custom whitelist policy
+		// Ban check - reject banned pubkeys
 		func(ctx context.Context, event *nostr.Event) (reject bool, msg string) {
-			// Allow trusted pubkeys to write anything
-			if whitelistMgr.IsTrusted(event.PubKey) {
-				return false, ""
-			}
-
 			// Check if banned
 			if whitelistMgr.IsBanned(event.PubKey) {
 				return true, "pubkey is banned"
-			}
-
-			// Allow kind 514 (invitation redemption) events even if not whitelisted
-			// These will be validated by the kind 514 validation policy
-			if event.Kind == 514 {
-				return false, ""
-			}
-
-			// Check if whitelisted
-			if !whitelistMgr.IsWhitelisted(event.PubKey) {
-				return true, "pubkey not whitelisted"
 			}
 
 			return false, ""
@@ -234,6 +221,29 @@ func setupEventPolicies(relay *khatru.Relay, config *Config, whitelistMgr *White
 		func(ctx context.Context, event *nostr.Event) (reject bool, msg string) {
 			if langFilter != nil {
 				return langFilter.CheckEvent(ctx, event)
+			}
+			return false, ""
+		},
+
+		// Rate limiting for non-whitelisted users
+		func(ctx context.Context, event *nostr.Event) (reject bool, msg string) {
+			allowed, reason := whitelistMgr.CheckRateLimit(event.PubKey, event.Kind)
+			if !allowed {
+				return true, reason
+			}
+			return false, ""
+		},
+
+		// Content spam filters for non-whitelisted users
+		func(ctx context.Context, event *nostr.Event) (reject bool, msg string) {
+			// Only check kind 1 (notes) for content spam
+			if event.Kind != 1 {
+				return false, ""
+			}
+
+			allowed, reason := whitelistMgr.CheckContentSpam(event.PubKey, event.Content)
+			if !allowed {
+				return true, reason
 			}
 			return false, ""
 		},
@@ -449,6 +459,92 @@ func setupFilterPolicies(relay *khatru.Relay, config *Config, whitelistMgr *Whit
 	)
 }
 
+func setupQueryFiltering(relay *khatru.Relay, whitelistMgr *WhitelistManager) {
+	// Wrap the existing QueryEvents functions to filter results
+	originalQueryFuncs := relay.QueryEvents
+	relay.QueryEvents = make([]func(context.Context, nostr.Filter) (chan *nostr.Event, error), 0)
+
+	for _, originalQueryFn := range originalQueryFuncs {
+		queryFn := originalQueryFn // capture for closure
+		wrappedQuery := func(ctx context.Context, filter nostr.Filter) (chan *nostr.Event, error) {
+			originalCh, err := queryFn(ctx, filter)
+			if err != nil || originalCh == nil {
+				return originalCh, err
+			}
+
+			// Create filtered channel
+			filteredCh := make(chan *nostr.Event)
+
+			go func() {
+				defer close(filteredCh)
+
+				for event := range originalCh {
+					// Always pass through whitelisted and trusted users
+					if whitelistMgr.IsWhitelisted(event.PubKey) || whitelistMgr.IsTrusted(event.PubKey) {
+						filteredCh <- event
+						continue
+					}
+
+					// Get tier for non-whitelisted user
+					tier := whitelistMgr.GetTier(event.PubKey)
+
+					// Tier 1 (5+ followers): All events visible
+					if tier >= 1 {
+						filteredCh <- event
+						continue
+					}
+
+					// Tier 0 (0-4 followers): Shadow ban kind 1 unless explicitly requested
+					if event.Kind != 1 {
+						// Non-kind-1 events always visible (profiles, contact lists, etc.)
+						filteredCh <- event
+						continue
+					}
+
+					// For kind 1 events from tier 0 users, only show if:
+					// 1. Author explicitly in filter
+					authorExplicit := false
+					for _, author := range filter.Authors {
+						if author == event.PubKey {
+							authorExplicit = true
+							break
+						}
+					}
+
+					if authorExplicit {
+						filteredCh <- event
+						continue
+					}
+
+					// 2. Event is a reply to a whitelisted user's event
+					isReply := false
+					for _, tag := range event.Tags {
+						if len(tag) >= 2 && (tag[0] == "e" || tag[0] == "a") {
+							// TODO: Could check if the referenced event is from a whitelisted user
+							// For now, allow all replies through
+							isReply = true
+							break
+						}
+					}
+
+					if isReply {
+						filteredCh <- event
+						continue
+					}
+
+					// Otherwise, shadow ban this event (don't send it)
+				}
+			}()
+
+			return filteredCh, nil
+		}
+
+		relay.QueryEvents = append(relay.QueryEvents, wrappedQuery)
+	}
+
+	log.Println("Query result filtering enabled (shadow ban for Tier 0 users)")
+}
+
 func setupEventHandlers(relay *khatru.Relay, whitelistMgr *WhitelistManager, nip05Mgr *NIP05Manager) {
 	relay.StoreEvent = append(relay.StoreEvent, func(ctx context.Context, event *nostr.Event) error {
 		// Handle kind 0 (metadata) - register NIP-05 name
@@ -471,18 +567,27 @@ func setupEventHandlers(relay *khatru.Relay, whitelistMgr *WhitelistManager, nip
 			}
 		}
 
-		// Handle p-tag whitelisting for whitelisted pubkeys
+		// Handle p-tag whitelisting and follower counting for whitelisted pubkeys
 		if whitelistMgr.IsWhitelisted(event.PubKey) || whitelistMgr.IsTrusted(event.PubKey) {
 			for _, tag := range event.Tags {
 				if len(tag) >= 2 && tag[0] == "p" {
 					pubkeyToWhitelist := tag[1]
 
 					// Validate pubkey format
+					var normalizedPubkey string
 					if len(pubkeyToWhitelist) == 64 {
-						whitelistMgr.AddToWhitelist(pubkeyToWhitelist)
+						normalizedPubkey = pubkeyToWhitelist
 					} else if prefix, data, err := nip19.Decode(pubkeyToWhitelist); err == nil && prefix == "npub" {
 						if pubkey, ok := data.(string); ok {
-							whitelistMgr.AddToWhitelist(pubkey)
+							normalizedPubkey = pubkey
+						}
+					}
+
+					if normalizedPubkey != "" {
+						whitelistMgr.AddToWhitelist(normalizedPubkey)
+						// Track follower count for non-whitelisted users
+						if !whitelistMgr.IsWhitelisted(normalizedPubkey) && !whitelistMgr.IsTrusted(normalizedPubkey) {
+							whitelistMgr.IncrementFollowerCount(normalizedPubkey)
 						}
 					}
 				}
@@ -496,11 +601,27 @@ func setupEventHandlers(relay *khatru.Relay, whitelistMgr *WhitelistManager, nip
 					reportedPubkey := tag[1]
 
 					// Validate and normalize pubkey
+					var normalizedPubkey string
 					if len(reportedPubkey) == 64 {
-						whitelistMgr.HandleReport(event.PubKey, reportedPubkey)
+						normalizedPubkey = reportedPubkey
 					} else if prefix, data, err := nip19.Decode(reportedPubkey); err == nil && prefix == "npub" {
 						if pubkey, ok := data.(string); ok {
-							whitelistMgr.HandleReport(event.PubKey, pubkey)
+							normalizedPubkey = pubkey
+						}
+					}
+
+					if normalizedPubkey != "" {
+						// Check if this is a report against a non-whitelisted user
+						shouldBan := whitelistMgr.HandleReportNonWhitelisted(event.PubKey, normalizedPubkey)
+						if shouldBan {
+							// Ban and delete all content from this pubkey
+							whitelistMgr.BanPubkey(normalizedPubkey, "reported by whitelisted user")
+
+							// Delete all events from this pubkey
+							go deleteAllEventsFrom(ctx, relay, normalizedPubkey)
+						} else {
+							// Fall back to regular whitelisted user report handling
+							whitelistMgr.HandleReport(event.PubKey, normalizedPubkey)
 						}
 					}
 				}
@@ -509,6 +630,41 @@ func setupEventHandlers(relay *khatru.Relay, whitelistMgr *WhitelistManager, nip
 
 		return nil
 	})
+}
+
+// deleteAllEventsFrom deletes all events from a specific pubkey
+func deleteAllEventsFrom(ctx context.Context, relay *khatru.Relay, pubkey string) {
+	log.Printf("Deleting all events from banned pubkey %s", pubkey)
+
+	// Query all events from this pubkey
+	for _, queryFn := range relay.QueryEvents {
+		filter := nostr.Filter{
+			Authors: []string{pubkey},
+			Limit:   10000,
+		}
+
+		ch, err := queryFn(ctx, filter)
+		if err != nil {
+			log.Printf("Failed to query events for deletion: %v", err)
+			continue
+		}
+
+		if ch == nil {
+			continue
+		}
+
+		count := 0
+		for event := range ch {
+			// Delete this event
+			for _, deleteFn := range relay.DeleteEvent {
+				deleteFn(ctx, event)
+			}
+			count++
+		}
+
+		log.Printf("Deleted %d events from banned pubkey %s", count, pubkey)
+		break
+	}
 }
 
 func setupNIP05(relay *khatru.Relay, nip05Mgr *NIP05Manager) {

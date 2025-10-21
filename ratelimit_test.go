@@ -411,3 +411,86 @@ func TestShadowBanTier0Integration(t *testing.T) {
 func generateTestPubkey() string {
 	return time.Now().Format("20060102150405")
 }
+
+// TestShadowBanRemovedWith1Follower tests that shadow ban is removed with 1 follower
+func TestShadowBanRemovedWith1Follower(t *testing.T) {
+	relay, wm := createTestRelayWithWhitelistAccess(t)
+	ctx := context.Background()
+
+	nonWhitelistedUser := "cc" + generateTestPubkey()
+	whitelistedUser := "dd" + generateTestPubkey()
+
+	// Whitelist one user
+	wm.AddToWhitelist(whitelistedUser)
+
+	// Create kind 1 event from non-whitelisted user
+	event := &nostr.Event{
+		Kind:      1,
+		Content:   "Message from user with 0 followers",
+		CreatedAt: nostr.Now(),
+		PubKey:    nonWhitelistedUser,
+		Tags:      nostr.Tags{},
+	}
+	event.ID = event.GetID()
+
+	// Store event
+	for _, storeFn := range relay.StoreEvent {
+		storeFn(ctx, event)
+		break
+	}
+
+	// Query without explicit authors - should NOT find the event (shadow banned)
+	for _, queryFn := range relay.QueryEvents {
+		filter := nostr.Filter{
+			Kinds: []int{1},
+			Limit: 100,
+		}
+
+		ch, err := queryFn(ctx, filter)
+		if err != nil {
+			t.Fatalf("Query failed: %v", err)
+		}
+
+		foundBefore := false
+		for evt := range ch {
+			if evt.PubKey == nonWhitelistedUser {
+				foundBefore = true
+			}
+		}
+
+		if foundBefore {
+			t.Error("User with 0 followers should be shadow banned")
+		}
+
+		break
+	}
+
+	// Now give them 1 follower
+	wm.IncrementFollowerCount(nonWhitelistedUser)
+
+	// Query again - should NOW find the event (not shadow banned anymore)
+	for _, queryFn := range relay.QueryEvents {
+		filter := nostr.Filter{
+			Kinds: []int{1},
+			Limit: 100,
+		}
+
+		ch, err := queryFn(ctx, filter)
+		if err != nil {
+			t.Fatalf("Query failed: %v", err)
+		}
+
+		foundAfter := false
+		for evt := range ch {
+			if evt.PubKey == nonWhitelistedUser {
+				foundAfter = true
+			}
+		}
+
+		if !foundAfter {
+			t.Error("User with 1+ followers should NOT be shadow banned")
+		}
+
+		break
+	}
+}

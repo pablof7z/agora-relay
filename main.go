@@ -494,14 +494,23 @@ func setupQueryFiltering(relay *khatru.Relay, whitelistMgr *WhitelistManager) {
 						continue
 					}
 
-					// Tier 0 (0-4 followers): Shadow ban kind 1 unless explicitly requested
+					// Tier 0 (0-4 followers): Check for shadow ban
+					// If user has at least 1 follower, they are NOT shadow banned
+					followerCount := whitelistMgr.GetFollowerCount(event.PubKey)
+					if followerCount > 0 {
+						// Has at least 1 whitelisted follower - not shadow banned
+						filteredCh <- event
+						continue
+					}
+
+					// True Tier 0 (0 followers): Shadow ban kind 1 unless explicitly requested
 					if event.Kind != 1 {
 						// Non-kind-1 events always visible (profiles, contact lists, etc.)
 						filteredCh <- event
 						continue
 					}
 
-					// For kind 1 events from tier 0 users, only show if:
+					// For kind 1 events from users with 0 followers, only show if:
 					// 1. Author explicitly in filter
 					authorExplicit := false
 					for _, author := range filter.Authors {
@@ -542,7 +551,7 @@ func setupQueryFiltering(relay *khatru.Relay, whitelistMgr *WhitelistManager) {
 		relay.QueryEvents = append(relay.QueryEvents, wrappedQuery)
 	}
 
-	log.Println("Query result filtering enabled (shadow ban for Tier 0 users)")
+	log.Println("Query result filtering enabled (shadow ban for users with 0 followers)")
 }
 
 func setupEventHandlers(relay *khatru.Relay, whitelistMgr *WhitelistManager, nip05Mgr *NIP05Manager) {
